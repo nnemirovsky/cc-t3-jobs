@@ -97,6 +97,7 @@ case "$1" in
       gone) echo 'No session found for "x"' >&2; exit 1;;
     esac;;
   state)
+    echo "a new version is available" >&2
     case "$mode" in
       ok) echo '{"short_id":"jx7abcd","visibility":null}';;
       stashed|killed) echo "{\"short_id\":\"jx7abcd\",\"visibility\":\"$mode\"}";;

@@ -278,11 +278,13 @@ cmd_status() {
 # answer counts: a network error or a signed-out cast must not stop a watch. A
 # stashed session still runs, so its jobs stay.
 codecast_finished() {
-  local out
-  if out=$(CODECAST_SESSION_ID="$1" timeout 60 "$CAST" state show "$1" --json 2>&1); then
+  local out err
+  err=$(mktemp) || return
+  if out=$(CODECAST_SESSION_ID="$1" timeout 60 "$CAST" state show "$1" --json 2>"$err"); then
     [ "$(jq -r '.visibility // ""' <<<"$out" 2>/dev/null)" = killed ] && echo killed
-  elif grep -q 'No session found' <<<"$out"; then echo gone
+  elif grep -q 'No session found' "$err" - <<<"$out"; then echo gone
   fi
+  rm -f "$err"
 }
 
 cmd_sweep() {
