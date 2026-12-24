@@ -19,7 +19,7 @@ claude plugin validate .
 bash tests/test.sh
 ```
 
-`tests/test.sh` runs `t3_job.sh` against real systemd user units and a fake webhook, a small local HTTP server that records each post. It covers batching, the exit codes that end a job, the restart after a crash, `ALREADY_RUNNING`, `stop` and `sweep` against a fake `t3` CLI. It needs Linux with a systemd user session, `python3`, `jq` and `curl`, and takes about 45 seconds. It uses a throwaway `T3_JOBS_DIR` and leaves your real jobs alone.
+`tests/test.sh` runs `t3_job.sh` against real systemd user units, a fake webhook (a small local HTTP server that records each post) and a fake `cast` CLI (a script that records each send). It covers batching, the exit codes that end a job, the restart after a crash, `ALREADY_RUNNING`, `stop` and `sweep` against a fake `t3` CLI, then delivery, retries, a killed session and `sweep` for Codecast. It needs Linux with a systemd user session, `python3`, `jq` and `curl`, and takes about a minute. It uses a throwaway `T3_JOBS_DIR` and leaves your real jobs alone.
 
 Lint the scripts before opening a PR:
 

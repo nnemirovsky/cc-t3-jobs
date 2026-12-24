@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# tests/test.sh: runs t3_job.sh against real systemd user units and a fake
-# webhook (a small Python HTTP server that records each posted body). Needs a
-# Linux machine with a systemd user session, python3, jq and curl. Takes about
-# 45 s, most of it the 30 s restart delay.
+# tests/test.sh: runs t3_job.sh against real systemd user units, a fake webhook
+# (a small Python HTTP server that records each posted body) and a fake cast CLI
+# (a script that records each send). Needs a Linux machine with a systemd user
+# session, python3, jq and curl. Takes about a minute, half of it the 30 s
+# restart delay.
 set -uo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -11,6 +12,8 @@ T=$(mktemp -d)
 PORT=$(( 20000 + RANDOM % 20000 ))
 fail=0
 export T3_JOBS_DIR="$T/jobs" T3CODE_THREAD_ID="test:thread-$$"
+unset CODECAST_CONVERSATION_ID CODECAST_LAUNCH_TOKEN CODECAST_SESSION_ID CODECAST_MANAGED_SESSION \
+  CODECAST_DIR CODECAST_SERVER CLAUDE_CODE_SESSION_ID T3_JOB_CAST
 
 systemctl --user is-system-running >/dev/null 2>&1 || [ "$(systemctl --user is-system-running 2>/dev/null)" = degraded ] \
   || { echo "skip: no systemd user session"; exit 0; }
@@ -29,7 +32,7 @@ EOF
 python3 -I "$T/server.py" "$PORT" "$T/posts.txt" & server=$!
 cleanup() {
   kill "$server" 2>/dev/null
-  for n in burst three crash long; do "$J" stop "t-$$-$n" >/dev/null 2>&1; done
+  for n in burst three crash long cc cclate ccgone cclong; do "$J" stop "t-$$-$n" >/dev/null 2>&1; done
   rm -rf "$T"
 }
 trap cleanup EXIT
@@ -73,5 +76,73 @@ check "sweep stops the jobs of a settled thread" '! systemctl --user is-active -
 check "sweep forgets the thread" '[ ! -d "$T3_JOBS_DIR/threads/$key" ]'
 check "start without a webhook fails" '! "$J" start "t-$$-x" -- true 2>/dev/null'
 check "a bad job name fails" '! "$J" start "Bad_Name" -- true 2>/dev/null'
+
+# ---- Codecast: the same jobs, delivered by `cast send` ----
+unset T3CODE_THREAD_ID
+check "start outside T3 and Codecast fails" '! CLAUDE_CODE_SESSION_ID=plain "$J" start "t-$$-x" -- true 2>/dev/null'
+cat > "$T/fake-cast" <<'CAST'
+#!/usr/bin/env bash
+# Answers from cast-mode next to it: ok, stashed, offline and refused (a retry
+# can help), killed, gone.
+D=$(dirname "$0"); mode=$(cat "$D/cast-mode")
+case "$1" in
+  send)
+    body=$(cat)
+    echo "try $mode" >> "$D/tries.txt"
+    case "$mode" in
+      ok) printf 'to=%s from=%s server=%s\n%s\n=====\n' "$2" "$4" "$CODECAST_SESSION_ID" "$body" >> "$D/sent.txt";;
+      offline) echo "Error: fetch failed" >&2; exit 1;;
+      killed) echo "Not sent. jx7abcd was killed. Sending would restart it." >&2; exit 1;;
+      refused) echo "Not sent. Try again later." >&2; exit 1;;
+      gone) echo 'No session found for "x"' >&2; exit 1;;
+    esac;;
+  state)
+    case "$mode" in
+      ok) echo '{"short_id":"jx7abcd","visibility":null}';;
+      stashed|killed) echo "{\"short_id\":\"jx7abcd\",\"visibility\":\"$mode\"}";;
+      gone) echo 'No session found for "x" (you can only read state)' >&2; exit 1;;
+      offline) echo "Error: fetch failed" >&2; exit 1;;
+    esac;;
+esac
+CAST
+chmod +x "$T/fake-cast"
+mode() { echo "$1" > "$T/cast-mode"; }
+export T3_JOB_CAST="$T/fake-cast" CODECAST_LAUNCH_TOKEN=token CLAUDE_CODE_SESSION_ID="session-$$"
+mode ok
+check "webhook is refused in Codecast" '! "$J" webhook scheduled-task:x 2>/dev/null'
+"$J" start "t-$$-cc" --batch 1 -- bash -c 'echo "one"; echo "two"' >/dev/null
+wait_for '"$J" status "t-$$-cc" | grep -q "exit=0"' 20
+check "lines reach the session that started the job" 'grep -qx "to=session-$$ from=session-$$ server=session-$$" "$T/sent.txt"'
+check "lines within the window go out as one message" 'grep -qzP "\none\ntwo\n=====" "$T/sent.txt"'
+check "the message says what the lines are" 'grep -qF "Watch events from the job \"t-$$-cc\"" "$T/sent.txt"'
+check "status shows this session its own jobs" '[ "$("$J" status | wc -l)" = 1 ]'
+check "status hides them from another session" '[ -z "$(CLAUDE_CODE_SESSION_ID=other "$J" status)" ]'
+
+mode refused; : > "$T/tries.txt"
+"$J" start "t-$$-cclate" --batch 1 -- bash -c 'echo "early"; sleep 4; echo "later"; sleep 600' >/dev/null
+wait_for 'grep -q refused "$T/tries.txt"' 15; mode offline
+wait_for 'grep -q offline "$T/tries.txt"' 15; mode ok
+wait_for 'grep -q "^later$" "$T/sent.txt"' 30
+check "a failed send is retried" 'grep -q "^early$" "$T/sent.txt"'
+"$J" stop "t-$$-cclate" >/dev/null
+
+mode killed; : > "$T/tries.txt"
+"$J" start "t-$$-ccgone" --batch 1 -- bash -c 'echo "nobody"; sleep 600' >/dev/null
+wait_for '"$J" status "t-$$-ccgone" | grep -q "session gone"' 20
+check "a killed session ends the job" '"$J" status "t-$$-ccgone" | grep -q "not running (session gone"'
+check "a killed session is tried once" '[ "$(wc -l < "$T/tries.txt")" = 1 ]'
+check "its lines are kept" 'grep -q "^nobody$" "$T3_JOBS_DIR/jobs/t-$$-ccgone/undelivered.log"'
+
+mode ok
+"$J" start "t-$$-cclong" -- bash -c 'sleep 600' >/dev/null
+for m in ok stashed offline; do
+  mode "$m"; "$J" sweep >/dev/null
+  check "sweep keeps the job of a session that is $m" '"$J" status "t-$$-cclong" | grep -q ": running"'
+done
+mode killed
+check "sweep --dry-run names the job of a killed session" '[ "$("$J" sweep --dry-run)" = "STOPPED_JOB t-$$-cclong session-$$ (killed)" ]'
+check "that dry run stops nothing" '"$J" status "t-$$-cclong" | grep -q ": running"'
+"$J" sweep >/dev/null
+check "sweep stops the job of a killed session" '! systemctl --user is-active --quiet "t3-job-t-$$-cclong"'
 
 [ "$fail" = 0 ] && echo "all passed" || { echo "some tests FAILED"; exit 1; }

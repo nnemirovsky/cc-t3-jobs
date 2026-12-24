@@ -1,7 +1,7 @@
 {
   "name": "t3-jobs",
-  "version": "0.1.0",
-  "description": "Runs long watch scripts for T3 Code threads as systemd user units that wake the thread through its webhook, instead of Claude Code Monitors",
+  "version": "0.2.0",
+  "description": "Runs long watch scripts for T3 Code threads and Codecast sessions as systemd user units that wake the thread or session with new output, instead of Claude Code Monitors",
   "author": {
     "name": "Nikita Nemirovsky",
     "url": "https://github.com/nnemirovsky"
@@ -11,6 +11,6 @@
   "documentationUrl": "https://github.com/nnemirovsky/cc-t3-jobs#readme",
   "supportUrl": "https://github.com/nnemirovsky/cc-t3-jobs/issues",
   "license": "MIT",
-  "keywords": ["t3code", "watch", "systemd", "webhook", "background-tasks"],
+  "keywords": ["t3code", "codecast", "watch", "systemd", "webhook", "background-tasks"],
   "privacyPolicyUrl": "https://github.com/nnemirovsky/cc-t3-jobs/blob/main/PRIVACY.md"
 }
